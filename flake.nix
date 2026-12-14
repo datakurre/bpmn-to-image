@@ -2,7 +2,7 @@
   description = "Render BPMN 2.0 XML to SVG or PNG headlessly (bpmn-js via jsdom)";
 
   inputs = {
-    nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
     flake-utils.url = "github:numtide/flake-utils";
   };
 
