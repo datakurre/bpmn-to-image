@@ -1,0 +1,200 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (defaults to v<package.json version>)'
+        required: false
+        type: string
+      prerelease:
+        description: 'Mark release as a pre-release'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Build, Verify, and Publish Release
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Resolve release metadata
+        id: meta
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+        run: |
+          VERSION="$(node -p "require('./package.json').version")"
+          if [ "${GITHUB_EVENT_NAME}" = "push" ]; then
+            TAG="${GITHUB_REF_NAME}"
+          elif [ -n "${INPUT_TAG}" ]; then
+            TAG="${INPUT_TAG}"
+          else
+            TAG="v${VERSION}"
+          fi
+
+          if [ "${TAG}" != "v${VERSION}" ]; then
+            echo "::error::Release tag '${TAG}' does not match package.json version 'v${VERSION}'. Run 'npm version ...' or update package.json first."
+            exit 1
+          fi
+
+          PRERELEASE="false"
+          if [ "${INPUT_PRERELEASE}" = "true" ] || [[ "${TAG}" == *-* ]]; then
+            PRERELEASE="true"
+          fi
+
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "prerelease=${PRERELEASE}" >> "$GITHUB_OUTPUT"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Type-check
+        run: npm run typecheck
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Format check
+        run: npm run format:check
+
+      - name: Build
+        run: npm run build
+
+      - name: Test
+        run: npm test
+
+      - name: Pack distribution tarball
+        id: pack
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          mkdir -p release-assets
+          npm pack --ignore-scripts --pack-destination release-assets
+          TARBALL="bpmn-to-image-${VERSION}.tgz"
+          test -f "release-assets/${TARBALL}"
+          cp "release-assets/${TARBALL}" release-assets/bpmn-to-image.tgz
+          (cd release-assets && sha256sum "${TARBALL}" bpmn-to-image.tgz > SHA256SUMS.txt)
+          echo "tarball=${TARBALL}" >> "$GITHUB_OUTPUT"
+
+      - name: Smoke-test packed tarball
+        env:
+          TARBALL: ${{ steps.pack.outputs.tarball }}
+        run: |
+          SMOKE_DIR="$(mktemp -d)"
+          trap 'rm -rf "$SMOKE_DIR"' EXIT
+          cp example.bpmn "$SMOKE_DIR/example.bpmn"
+          TARBALL_ABS="$(realpath "release-assets/${TARBALL}")"
+
+          cd "$SMOKE_DIR"
+          npm init -y >/dev/null
+          npm install --no-audit --no-fund "$TARBALL_ABS"
+
+          test ! -d node_modules/esbuild
+          test -f node_modules/bpmn-to-image/dist/index.d.ts
+          test -f node_modules/bpmn-to-image/fonts/LiberationSans-Regular.ttf
+
+          node --input-type=module -e "
+            import fs from 'node:fs';
+            import assert from 'node:assert/strict';
+            import { renderToSvg, renderToPng, renderInteractiveHtml } from 'bpmn-to-image';
+
+            const xml = fs.readFileSync('example.bpmn', 'utf-8');
+            const svg = await renderToSvg(xml);
+            assert(svg.includes('<svg'), 'expected SVG output');
+
+            const png = await renderToPng(xml);
+            assert.equal(png[0], 0x89, 'expected PNG signature byte 0');
+            assert.equal(png[1], 0x50, 'expected PNG signature byte 1');
+
+            const html = renderInteractiveHtml(xml);
+            assert(html.includes('bpmn-simulator'), 'expected interactive HTML output');
+          "
+
+          node -e "
+            const assert = require('node:assert/strict');
+            const pkg = require('bpmn-to-image');
+            assert.equal(typeof pkg.renderToSvg, 'function');
+            assert.equal(typeof pkg.renderToPng, 'function');
+          "
+
+          ./node_modules/.bin/bpmn-to-image example.bpmn out.svg
+          test -s out.svg
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          TARBALL: ${{ steps.pack.outputs.tarball }}
+          PRERELEASE: ${{ steps.meta.outputs.prerelease }}
+        run: |
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" --clobber \
+              "release-assets/${TARBALL}" \
+              release-assets/bpmn-to-image.tgz \
+              release-assets/SHA256SUMS.txt
+          else
+            NOTES=$(cat <<EOF
+          ## Install
+
+          Pinned version:
+
+          \`\`\`bash
+          npm install https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/${TARBALL}
+          \`\`\`
+
+          Or in \`package.json\`:
+
+          \`\`\`json
+          {
+            "dependencies": {
+              "bpmn-to-image": "https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/${TARBALL}"
+            }
+          }
+          \`\`\`
+
+          Latest release:
+
+          \`\`\`bash
+          npm install https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/bpmn-to-image.tgz
+          \`\`\`
+          EOF
+          )
+
+            ARGS=(
+              release create "${TAG}"
+              --title "${TAG}"
+              --target "${GITHUB_SHA}"
+              --generate-notes
+              --notes "${NOTES}"
+            )
+            if [ "${PRERELEASE}" = "true" ]; then
+              ARGS+=(--prerelease)
+            fi
+
+            gh "${ARGS[@]}" \
+              "release-assets/${TARBALL}" \
+              release-assets/bpmn-to-image.tgz \
+              release-assets/SHA256SUMS.txt
+          fi

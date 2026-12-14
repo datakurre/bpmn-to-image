@@ -4,8 +4,24 @@ Render [BPMN 2.0](https://www.omg.org/spec/BPMN/2.0/) XML to SVG or PNG headless
 
 ## Install
 
+Install the prebuilt distribution tarball directly from [GitHub Releases](https://github.com/datakurre/bpmn-to-image/releases) (no npmjs.org registry required):
+
 ```bash
-npm install bpmn-to-image
+# Latest release
+npm install https://github.com/datakurre/bpmn-to-image/releases/latest/download/bpmn-to-image.tgz
+
+# Or pin a specific version
+npm install https://github.com/datakurre/bpmn-to-image/releases/download/v0.1.0/bpmn-to-image-0.1.0.tgz
+```
+
+Or reference a pinned release in `package.json`:
+
+```json
+{
+  "dependencies": {
+    "bpmn-to-image": "https://github.com/datakurre/bpmn-to-image/releases/download/v0.1.0/bpmn-to-image-0.1.0.tgz"
+  }
+}
 ```
 
 Or run it standalone with [Nix](https://nixos.org/):
@@ -229,6 +245,15 @@ npm run typecheck    # tsc --noEmit
 npm run lint         # eslint
 npm run format       # prettier --write
 npm test             # vitest
+```
+
+### Releasing
+
+Pushing a `v*` tag matching `package.json`'s version (or triggering the **Release** workflow manually in GitHub Actions) builds, verifies, smoke-tests, and publishes the installable `.tgz` distribution tarball to [GitHub Releases](https://github.com/datakurre/bpmn-to-image/releases):
+
+```bash
+npm version patch
+git push --follow-tags
 ```
 
 ### Nix

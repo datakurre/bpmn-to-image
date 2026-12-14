@@ -6,6 +6,9 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
 jobs:
   build-and-test:
     name: Build, Type-check, Lint, Test
@@ -38,6 +41,48 @@ jobs:
 
       - name: Test
         run: npm test
+
+      - name: Smoke-test packed tarball
+        run: |
+          SMOKE_DIR="$(mktemp -d)"
+          trap 'rm -rf "$SMOKE_DIR"' EXIT
+          TARBALL="$(npm pack --ignore-scripts --silent --pack-destination "$SMOKE_DIR")"
+          cp example.bpmn "$SMOKE_DIR/example.bpmn"
+
+          cd "$SMOKE_DIR"
+          npm init -y >/dev/null
+          npm install --no-audit --no-fund "$SMOKE_DIR/$TARBALL"
+
+          test ! -d node_modules/esbuild
+          test -f node_modules/bpmn-to-image/dist/index.d.ts
+          test -f node_modules/bpmn-to-image/fonts/LiberationSans-Regular.ttf
+
+          node --input-type=module -e "
+            import fs from 'node:fs';
+            import assert from 'node:assert/strict';
+            import { renderToSvg, renderToPng, renderInteractiveHtml } from 'bpmn-to-image';
+
+            const xml = fs.readFileSync('example.bpmn', 'utf-8');
+            const svg = await renderToSvg(xml);
+            assert(svg.includes('<svg'), 'expected SVG output');
+
+            const png = await renderToPng(xml);
+            assert.equal(png[0], 0x89, 'expected PNG signature byte 0');
+            assert.equal(png[1], 0x50, 'expected PNG signature byte 1');
+
+            const html = renderInteractiveHtml(xml);
+            assert(html.includes('bpmn-simulator'), 'expected interactive HTML output');
+          "
+
+          node -e "
+            const assert = require('node:assert/strict');
+            const pkg = require('bpmn-to-image');
+            assert.equal(typeof pkg.renderToSvg, 'function');
+            assert.equal(typeof pkg.renderToPng, 'function');
+          "
+
+          ./node_modules/.bin/bpmn-to-image example.bpmn out.svg
+          test -s out.svg
 
   nix-flake-check:
     name: Nix flake check
