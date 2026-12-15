@@ -3,34 +3,41 @@
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
-    flake-utils.url = "github:numtide/flake-utils";
   };
 
   outputs =
-    { self, nixpkgs, flake-utils }:
+    { self, nixpkgs }:
     let
+      systems = [
+        "x86_64-linux"
+        "aarch64-linux"
+        "aarch64-darwin"
+      ];
+
       overlay = final: prev: {
         bpmn-to-image = final.callPackage ./nix/package.nix { };
       };
+
+      forAllSystems =
+        f:
+        nixpkgs.lib.genAttrs systems (system: f (nixpkgs.legacyPackages.${system}.extend overlay));
     in
-    flake-utils.lib.eachDefaultSystem (
-      system:
-      let
-        pkgs = import nixpkgs {
-          inherit system;
-          overlays = [ overlay ];
-        };
-      in
-      {
-        packages.default = pkgs.bpmn-to-image;
-        packages.bpmn-to-image = pkgs.bpmn-to-image;
+    {
+      packages = forAllSystems (pkgs: {
+        default = pkgs.bpmn-to-image;
+        bpmn-to-image = pkgs.bpmn-to-image;
+      });
 
-        apps.default = flake-utils.lib.mkApp {
-          drv = pkgs.bpmn-to-image;
-          name = "bpmn-to-image";
+      apps = forAllSystems (pkgs: {
+        default = {
+          type = "app";
+          program = nixpkgs.lib.getExe pkgs.bpmn-to-image;
+          meta = pkgs.bpmn-to-image.meta;
         };
+      });
 
-        devShells.default = pkgs.mkShell {
+      devShells = forAllSystems (pkgs: {
+        default = pkgs.mkShell {
           packages = [
             pkgs.nodejs_22
 
@@ -50,11 +57,12 @@
             pkgs.ffmpeg-headless
           ];
         };
+      });
 
-        checks.default = pkgs.bpmn-to-image;
-      }
-    )
-    // {
+      checks = forAllSystems (pkgs: {
+        default = pkgs.bpmn-to-image;
+      });
+
       overlays.default = overlay;
     };
 }
